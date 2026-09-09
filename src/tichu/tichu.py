@@ -161,6 +161,8 @@ class Tichu:
         if card_play == "pass":
             if player_idx != self.state.current_player_idx:
                 raise InvalidPlayError("Only the current player can pass.")
+            if self.state.current_combination is None:
+                raise InvalidPlayError("Cannot pass when leading an empty table.")
             if self.state.current_wish is not None and Combination.can_fulfill_wish(
                 self.state.current_combination,
                 self.state.current_wish,
@@ -204,6 +206,10 @@ class Tichu:
                     ).card_stack.update(self.state.card_stack)
                 self.state.current_combination = None
                 self.state.card_stack.clear()
+                self.state.current_player_idx = self.state.winning_player_idx
+                while self.state.current_player_idx in self.state.player_rankings:
+                    self.state.current_player_idx = (self.state.current_player_idx + 1) % NUM_PLAYERS
+                return
         elif card_play == "tichu":
             if player_state.grand_tichu_called:
                 msg = "Grand Tichu was already called."
@@ -243,7 +249,13 @@ class Tichu:
                 raise InvalidPlayError(
                     "Only the current player can play this combination."
                 )
-            self.state.current_player_idx = player_idx
+            if DRAGON in cards:
+                if play_argument is None or not 0 <= play_argument < NUM_PLAYERS:
+                    raise InvalidPlayError("Dragon stack recipient must be a valid player index.")
+                if play_argument % 2 == player_idx % 2:
+                    raise InvalidPlayError("Dragon stack recipient cannot be on the same team.")
+            if MAH_JONG in cards and play_argument not in NORMAL_CARD_VALUES:
+                raise InvalidPlayError("A valid card value must be provided when playing the Mah Jong.")
             if self.state.current_wish is not None:
                 if self.state.current_wish in [card.value for card in cards]:
                     logging.info(
@@ -261,6 +273,9 @@ class Tichu:
                         msg = f"The played combination does not fulfill the wish for card value {self.state.current_wish}."
                         raise InvalidPlayError(msg)
 
+            self.state.current_player_idx = player_idx
+            if MAH_JONG in cards:
+                self.state.current_wish = play_argument
             for reset_player_idx in range(NUM_PLAYERS):
                 self.state.get_player_state(reset_player_idx).has_passed = False
             self.state.current_combination = next_combination
@@ -286,7 +301,11 @@ class Tichu:
                         logging.info(
                             "Current player played the Dog and passes the turn to their teammate."
                         )
+                        self.state.current_combination = None
+                        self.state.card_stack.clear()
                         self.state.current_player_idx = (player_idx + 2) % NUM_PLAYERS
+                        while self.state.current_player_idx in self.state.player_rankings:
+                            self.state.current_player_idx = (self.state.current_player_idx + 1) % NUM_PLAYERS
                         return
                     case PHOENIX.value:
                         self.state.current_combination.value = (
@@ -367,6 +386,8 @@ class Tichu:
                     self.state.get_player_state(loosing_player).hand
                 )
             for i, player_state in enumerate(self.state.player_states):
+                if self.end_of_round and i == loosing_player:
+                    continue
                 team_id = i % 2
                 team_scores[team_id] += Card.count_card_scores(player_state.card_stack)
         return team_scores

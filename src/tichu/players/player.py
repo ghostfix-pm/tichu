@@ -10,6 +10,7 @@ class PlayerType(Enum):
     MINI_MAXI = "mini_maxi"
     LLM = "llm"
     RANDOM = "random"
+    GREEDY = "greedy"
 
 
 class Player(abc.ABC):

@@ -1,3 +1,4 @@
+import copy
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -6,6 +7,7 @@ from tichu.card import DOG, DRAGON, MAH_JONG, PHOENIX, Card, Color
 from tichu.combination import Combination, CombinationType
 from tichu.players.player import Player
 from tichu.players.random_player import RandomPlayer
+from tichu.players.greedy_player import GreedyPlayer
 from tichu.tichu import (
     GRAND_TICHU_SCORE,
     HAND_SIZE,
@@ -35,6 +37,20 @@ def game() -> Tichu:
     ):
         game_instance.start_new_round()
     return game_instance
+
+
+def prepared_game():
+    """Create a deterministic small game with four active players.
+
+    Returns:
+        Fresh game with one ordinary card per seat.
+    """
+    game = Tichu()
+    game.new_game([RandomPlayer(str(i)) for i in range(4)])
+    for i, player in enumerate(game.state.player_states):
+        player.hand = {Card(Color.JADE, i + 2)}
+    return game
+
 
 
 class TestStartNewRound:
@@ -118,6 +134,8 @@ class TestNextTurnPass:
     def test_player_passes_single_card(self, game: Tichu):
         """Test a player passing during their turn."""
 
+        game.state.current_combination = Combination(CombinationType.SINGLE, 2)
+        game.state.winning_player_idx = 3
         game.state.current_player_idx = 0
         initial_player_id = game.state.current_player_idx
 
@@ -153,6 +171,25 @@ class TestNextTurnPass:
         assert all(
             not game.state.get_player_state(i).has_passed for i in range(NUM_PLAYERS)
         )
+
+    def test_empty_table_cannot_be_passed(self):
+        """Verify that an empty table must receive a lead."""
+        game = prepared_game()
+        with pytest.raises(InvalidPlayError):
+            game.next_turn(0, 'pass')
+        assert game.state.play_log == []
+
+
+    def test_trick_winner_leads_again(self):
+        """Verify that trick settlement returns the turn directly to its winner."""
+        game = prepared_game()
+        game.state.player_states[0].hand.add(Card(Color.SWORDS, 8))
+        game.next_turn(0, ({Card(Color.JADE, 2)}, None))
+        for seat in (1, 2, 3):
+            game.next_turn(seat, 'pass')
+        assert game.state.current_player_idx == 0
+        assert game.state.current_combination is None
+
 
 
 class TestNextTurnTichu:
@@ -552,6 +589,40 @@ class TestNextTurnSpecialCards:
             with pytest.raises(InvalidPlayError):
                 game.next_turn(0, play)
 
+    @pytest.mark.parametrize('partner_finished', [False, True])
+    def test_dog_gives_fresh_lead(self, partner_finished):
+        """Verify Dog clears the table and skips an already finished partner.
+
+        Parameters:
+            partner_finished: Whether the partner has already emptied their hand.
+        """
+        game = prepared_game()
+        game.state.player_states[0].hand.add(DOG)
+        if partner_finished:
+            game.state.player_rankings = [2]
+            game.state.player_states[2].hand.clear()
+        game.next_turn(0, ({DOG}, None))
+        assert game.state.current_combination is None
+        assert game.state.card_stack == []
+        assert game.state.current_player_idx == (3 if partner_finished else 2)
+
+
+    @pytest.mark.parametrize('card,argument', [(DRAGON, None), (DRAGON, 0), (DRAGON, 7), (MAH_JONG, None), (MAH_JONG, 20)])
+    def test_special_argument_rejection_is_atomic(self, card, argument):
+        """Verify invalid special decisions do not consume cards or change turn state.
+
+        Parameters:
+            card: Special card attempted.
+            argument: Invalid decision argument.
+        """
+        game = prepared_game()
+        game.state.player_states[0].hand.add(card)
+        before = copy.deepcopy(game.state)
+        with pytest.raises(InvalidPlayError):
+            game.next_turn(0, ({card}, argument))
+        assert game.state == before
+
+
 
 class TestNextTurnWish:
     def test_player_can_play_card_if_wish_is_not_possible(self, game: Tichu):
@@ -599,6 +670,15 @@ class TestNextTurnWish:
             with pytest.raises(InvalidPlayError):
                 game.next_turn(1, play)
 
+    def test_mah_jong_straight_sets_wish(self):
+        """Verify Mah Jong also creates its wish when included in a straight."""
+        game = prepared_game()
+        cards = {MAH_JONG, *(Card(Color.JADE, i) for i in range(2, 6))}
+        game.state.player_states[0].hand = cards | {DRAGON}
+        game.next_turn(0, (cards, 9))
+        assert game.state.current_wish == 9
+
+
 
 class TestNextTurnEdgeCases:
     """Tests for edge cases in next_turn."""
@@ -606,6 +686,8 @@ class TestNextTurnEdgeCases:
     def test_player_with_no_cards_is_skipped(self, game: Tichu):
         """Test that a player with no cards is skipped."""
 
+        game.state.current_combination = Combination(CombinationType.SINGLE, 2)
+        game.state.winning_player_idx = 3
         game.state.current_player_idx = 0
         game.state.player_rankings = [1]
         initial_player_id = game.state.current_player_idx
@@ -753,6 +835,39 @@ class TestNextTurnGameFlow:
 
         assert game.state.current_combination is not None
         assert game.state.current_combination.combination_type == CombinationType.SINGLE
+
+    @pytest.mark.parametrize('table_value,wish,cards', [
+        (14, 2, {Card(color, 2) for color in Color if color != Color.SPECIAL}),
+        (2.5, 3, {Card(Color.JADE, 3)}),
+    ])
+    def test_random_player_fulfills_wish_with_legal_move(self, table_value, wish, cards):
+        """Verify actual RandomPlayer proposals are accepted for both threshold regressions.
+
+        Parameters:
+            table_value: Rank currently on the table.
+            wish: Compulsory wished rank.
+            cards: Hand containing the required legal response.
+        """
+        game = prepared_game()
+        game.state.player_states[0].hand = cards
+        game.state.current_combination = Combination(CombinationType.SINGLE, table_value)
+        game.state.current_wish = wish
+        move = game.players[0].get_card_play(game.state)
+        assert move != 'pass'
+        assert move[0] == cards
+        game.next_turn(0, move)
+        assert not game.state.player_states[0].hand
+        assert game.state.current_wish is None
+
+    def test_minimax_does_not_pass_on_empty_table(self):
+        """Verify experimental MiniMax can search a lead without an illegal pass."""
+        from tichu.players.minimax_player import MiniMax, MiniMaxPlayer
+        game = prepared_game()
+        player = MiniMaxPlayer('Test')
+        player.set_game(0)
+        _, play = player.mini_max(MiniMax.MAX, game, [game.state], depth=1)
+        assert play != 'pass'
+
 
 
 class TestEndRoundScoring:
@@ -925,6 +1040,15 @@ class TestEndRoundScoring:
 
         assert game.state.scores[0] > initial_team_score
 
+    def test_last_players_captured_points_are_transferred_once(self):
+        """Verify last-place captured points do not remain in the original team's score."""
+        game = prepared_game()
+        game.state.player_rankings = [0, 1, 2]
+        game.state.player_states[3].card_stack = {Card(Color.STAR, 10)}
+        game.state.player_states[3].hand = {Card(Color.SWORDS, 5)}
+        assert game.scoring() == [15, 0]
+
+
 
 class TestPushCards:
     """Tests for push_cards function."""
@@ -994,3 +1118,67 @@ class TestPushCards:
 
         result_4 = game.push_cards(3, {0, 1, 2})
         assert result_4 is True
+
+
+class TestGreedyPlayer:
+    """Verify the reusable greedy strategy independently of the web adapter."""
+
+    @pytest.mark.parametrize('cards,expected', [
+        ({Card(Color.JADE, 2), Card(Color.JADE, 9), Card(Color.STAR, 9)}, {Card(Color.JADE, 9), Card(Color.STAR, 9)}),
+        ({Card(Color.JADE, 2), Card(Color.STAR, 2), Card(Color.JADE, 9), Card(Color.STAR, 9)}, {Card(Color.JADE, 2), Card(Color.STAR, 2)}),
+        ({PHOENIX, Card(Color.JADE, 2)}, {PHOENIX, Card(Color.JADE, 2)}),
+    ])
+    def test_prefers_more_cards_then_lower_rank(self, cards, expected):
+        """Choose the largest combination and break equal-size ties by rank.
+
+        Parameters:
+            cards: Available hand.
+            expected: Preferred combination.
+        """
+        game = prepared_game()
+        game.state.player_states[0].hand = cards
+        player = GreedyPlayer()
+        player.set_game(0)
+        move = player.get_card_play(game.state)
+        assert move[0] == expected
+        game.next_turn(0, move)
+
+    def test_passes_when_no_move_exists(self):
+        """Pass against an unbeatable ordinary single with no bomb available."""
+        game = prepared_game()
+        game.state.current_combination = Combination(CombinationType.SINGLE, 14)
+        player = GreedyPlayer()
+        player.set_game(0)
+        assert player.get_card_play(game.state) == 'pass'
+
+    def test_fulfills_a_wish_before_greedy_preference(self):
+        """Respect the engine's compulsory wish instead of shedding an unrelated pair."""
+        game = prepared_game()
+        game.state.player_states[0].hand = {Card(Color.JADE, 3), Card(Color.JADE, 9), Card(Color.STAR, 9)}
+        game.state.current_wish = 3
+        player = GreedyPlayer()
+        player.set_game(0)
+        move = player.get_card_play(game.state)
+        assert move[0] == {Card(Color.JADE, 3)}
+        game.next_turn(0, move)
+
+    @pytest.mark.parametrize('special,table,argument', [
+        (DRAGON, Combination(CombinationType.SINGLE, 14), 1),
+        (MAH_JONG, None, 2),
+    ])
+    def test_supplies_special_card_arguments(self, special, table, argument):
+        """Supply valid decisions for Dragon and Mah Jong plays.
+
+        Parameters:
+            special: Only card in hand.
+            table: Previous combination.
+            argument: Expected special decision.
+        """
+        game = prepared_game()
+        game.state.player_states[0].hand = {special}
+        game.state.current_combination = table
+        player = GreedyPlayer()
+        player.set_game(0)
+        move = player.get_card_play(game.state)
+        assert move == ({special}, argument)
+        game.next_turn(0, move)

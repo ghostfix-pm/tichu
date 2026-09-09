@@ -1529,3 +1529,58 @@ def test_possible_plays(
     possible_plays = Combination.possible_plays(combination, cards)
     assert len(expected) == len(possible_plays)
     assert all(expected_play in possible_plays for expected_play in expected)
+
+
+@pytest.mark.parametrize('phoenix_value', [1.5, 2.5, 8.5, 12.5, 13.5])
+def test_possible_plays_immediately_above_phoenix(phoenix_value):
+    """Include the next integer rank above a Phoenix single.
+
+    Parameters:
+        phoenix_value: Contextual half-integer Phoenix rank.
+    """
+    next_card = Card(Color.JADE, int(phoenix_value) + 1)
+    table = Combination(CombinationType.SINGLE, phoenix_value)
+    assert {next_card} in Combination.possible_plays(table, {next_card})
+
+
+@pytest.mark.parametrize('table', [
+    Combination(CombinationType.SINGLE, 14),
+    Combination(CombinationType.SINGLE, 100),
+    Combination(CombinationType.PAIR, 14),
+    Combination(CombinationType.STRAIGHT, 14, 5),
+])
+def test_low_bomb_beats_high_ordinary_combination(table):
+    """Generate a low four-of-a-kind independently of an ordinary play's rank.
+
+    Parameters:
+        table: Higher-ranked ordinary combination.
+    """
+    bomb = {Card(color, 2) for color in Color if color != Color.SPECIAL}
+    assert bomb in Combination.possible_plays(table, bomb)
+
+
+@pytest.mark.parametrize('length,high_value,expected', [(5, 14, False), (5, 13, False), (6, 7, True)])
+def test_straight_bombs_use_length_before_rank(length, high_value, expected):
+    """Only stronger straight bombs may beat an Ace-high five-card bomb.
+
+    Parameters:
+        length: Candidate straight bomb length.
+        high_value: Candidate highest rank.
+        expected: Whether the candidate should be available.
+    """
+    bomb = {Card(Color.JADE, rank) for rank in range(high_value - length + 1, high_value + 1)}
+    table = Combination(CombinationType.STRAIGHT_BOMB, 14, 5)
+    assert (bomb in Combination.possible_plays(table, bomb)) is expected
+
+
+def test_straight_bomb_interrupts_an_ordinary_straight_of_different_length():
+    """Include a low six-card straight bomb over a high five-card ordinary straight."""
+    bomb = {Card(Color.JADE, rank) for rank in range(2, 8)}
+    table = Combination(CombinationType.STRAIGHT, 14, 5)
+    assert bomb in Combination.possible_plays(table, bomb)
+
+
+def test_lower_four_of_a_kind_cannot_beat_higher_bomb():
+    """Preserve rank comparison between bombs of the same kind."""
+    bomb = {Card(color, 2) for color in Color if color != Color.SPECIAL}
+    assert bomb not in Combination.possible_plays(Combination(CombinationType.BOMB, 3), bomb)

@@ -2,6 +2,7 @@ from collections import defaultdict
 from enum import Enum
 from functools import reduce
 from itertools import combinations
+from math import floor
 
 from tichu.card import DOG, DRAGON, MAH_JONG, PHOENIX, Card, Color
 
@@ -318,7 +319,16 @@ class Combination:
         cards: set[Card],
         wish_value: int | None = None,
     ) -> list[set[Card]]:
-        min_value = round(combination.value + 1) if combination else 0
+        """Enumerate plays above the table, including independently ranked bombs.
+
+        Parameters:
+            combination: Current table combination, or None for a fresh lead.
+            cards: Cards available in the player's hand.
+            wish_value: Optional rank that must be included when playable.
+        Returns:
+            Candidate card sets satisfying the table and wish constraints.
+        """
+        min_value = floor(combination.value) + 1 if combination else 0
         card_buckets: dict[int, set[Card]] = defaultdict(set)
         for card in cards:
             if card.color != Color.SPECIAL or card == MAH_JONG:
@@ -382,26 +392,19 @@ class Combination:
                                 for combo in combinations(card_buckets[value], 2)
                             ]
                         )
-        if (
-            combination is None
-            or combination.combination_type is not CombinationType.STRAIGHT_BOMB
-        ):
-            for value in card_buckets:
-                if value >= min_value:
-                    if len(card_buckets[value]) >= 4:
-                        possible_combinations.extend(
-                            [
-                                set(combo)
-                                for combo in combinations(card_buckets[value], 4)
-                            ]
-                        )
+        for value, bucket in card_buckets.items():
+            bomb = Combination(CombinationType.BOMB, value)
+            if len(bucket) == BOMB_SIZE and (
+                combination is None or bomb.can_be_played_on(combination)
+            ):
+                possible_combinations.append(set(bucket))
         if (
             combination is None
             or combination.combination_type == CombinationType.STRAIGHT
         ):
             for length in range(
                 combination.length if combination else STRAIGHT_MIN_SIZE,
-                combination.length + 1 if combination else len(cards),
+                combination.length + 1 if combination else len(cards) + 1,
             ):
                 for i in range(14, max(min_value, length) - 1, -1):
                     window_start = i - (length - 1)
@@ -454,60 +457,20 @@ class Combination:
                                 )
                             straight_plays = new_plays
                         possible_combinations.extend(straight_plays)
-        else:
-            for length in range(
-                (
-                    combination.length
-                    if combination.combination_type == CombinationType.STRAIGHT_BOMB
-                    else STRAIGHT_MIN_SIZE
-                ),
-                14,
-            ):
-                for i in range(
-                    14,
-                    max(
-                        (
-                            min_value
-                            if combination.combination_type
-                            == CombinationType.STRAIGHT_BOMB
-                            else length
-                        ),
-                        length,
-                    )
-                    - 1,
-                    -1,
-                ):
-                    window_start = i - (length - 1)
-                    window_end = i
-                    window = [
-                        val
-                        for val in straight_values
-                        if window_start <= val <= window_end
-                    ]
-                    if len(window) == length:
-                        straight_bomb_plays: list[list[Card]] = []
-                        for val in range(window_start, window_end + 1):
-                            new_bomb_plays: list[list[Card]] = []
-                            for card in card_buckets[val]:
-                                new_bomb_plays.extend(
-                                    [
-                                        play + [card]
-                                        for play in (
-                                            straight_bomb_plays
-                                            if len(straight_bomb_plays) > 0
-                                            else [[]]
-                                        )
-                                        if val == window_start
-                                        or (
-                                            len(play) > 0
-                                            and play[-1].color == card.color
-                                        )
-                                    ]
-                                )
-                            straight_bomb_plays = new_bomb_plays
-                        possible_combinations.extend(
-                            [set(play) for play in straight_bomb_plays]
-                        )
+        for color in Color:
+            if color == Color.SPECIAL:
+                continue
+            suited_cards = {card.value: card for card in cards if card.color == color}
+            for length in range(STRAIGHT_MIN_SIZE, len(suited_cards) + 1):
+                for high_value in range(length + 1, 15):
+                    bomb = Combination(CombinationType.STRAIGHT_BOMB, high_value, length)
+                    if combination is not None and not bomb.can_be_played_on(combination):
+                        continue
+                    ranks = range(high_value - length + 1, high_value + 1)
+                    if all(rank in suited_cards for rank in ranks):
+                        play = {suited_cards[rank] for rank in ranks}
+                        if play not in possible_combinations:
+                            possible_combinations.append(play)
         if (
             combination is None
             or combination.combination_type == CombinationType.FULL_HOUSE

@@ -66,8 +66,11 @@ class MiniMaxPlayer(Player):
             else:
                 possible_card_plays.append((card_set, None))
 
-        if not game_state.current_wish or not Combination.can_fulfill_wish(
-            game_state.current_combination, game_state.current_wish, current_hand
+        if game_state.current_combination is not None and (
+            not game_state.current_wish
+            or not Combination.can_fulfill_wish(
+                game_state.current_combination, game_state.current_wish, current_hand
+            )
         ):
             possible_card_plays.append("pass")
         if (
