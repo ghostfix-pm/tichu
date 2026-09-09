@@ -16,7 +16,6 @@ from tichu.card import (
     DRAGON,
     MAH_JONG,
     NORMAL_CARD_VALUES,
-    PHOENIX,
     Card,
     build_full_deck,
 )
@@ -232,6 +231,86 @@ class Tichu:
             and (after + step) % NUM_PLAYERS not in self.state.player_rankings
         )
 
+    def legal_plays(self, player_idx: int) -> list[set[Card]]:
+        """Return legal card sets for an ordinary turn or an out-of-turn bomb.
+
+        Parameters:
+            player_idx: Seat to inspect.
+        Returns:
+            Playable card sets, empty outside the card-play state.
+        Raises:
+            InvalidPlayError: The seat index is invalid.
+        """
+        ps = self._player(player_idx)
+        if self.state.play_state != PlayState.CARD_PLAY or not ps.hand:
+            return []
+        ordinary = player_idx == self.state.current_player_idx
+        plays = Combination.possible_plays(
+            self.state.current_combination,
+            ps.hand,
+            self.state.current_wish if ordinary else None,
+        )
+        if ordinary:
+            return plays
+        bombs = []
+        for cards in plays:
+            resolved = Combination.from_cards(
+                list(cards), self.state.current_combination
+            )
+            if resolved is not None and resolved.combination_type in (
+                CombinationType.BOMB,
+                CombinationType.STRAIGHT_BOMB,
+            ):
+                bombs.append(cards)
+        return bombs
+
+    def available_actions(self, player_idx: int) -> list[str]:
+        """Describe accepted decisions using the same legal-move rules as action validation.
+
+        Parameters:
+            player_idx: Seat to inspect.
+        Returns:
+            Action names for that seat in the current engine state.
+        Raises:
+            InvalidPlayError: The seat index is invalid.
+        """
+        ps = self._player(player_idx)
+        phase = self.state.play_state
+        if phase == PlayState.GRAND_TICHU:
+            return (
+                []
+                if player_idx in self.state.grand_decisions
+                else ["grand_tichu", "decline_grand"]
+            )
+        if phase in (PlayState.WISH, PlayState.DRAGON):
+            return [phase.value] if player_idx == self.state.decision_player_idx else []
+        if phase == PlayState.ROUND_END:
+            return ["next_round"] if self.state.round_scored else ["score_round"]
+        if phase not in (PlayState.PUSH, PlayState.CARD_PLAY):
+            return []
+        if phase == PlayState.PUSH:
+            actions = [] if player_idx in self.state.exchanges else ["push"]
+        else:
+            actions = ["play"] if self.legal_plays(player_idx) else []
+            if (
+                player_idx == self.state.current_player_idx
+                and self.state.current_combination is not None
+                and not (
+                    self.state.current_wish is not None
+                    and Combination.can_fulfill_wish(
+                        self.state.current_combination, self.state.current_wish, ps.hand
+                    )
+                )
+            ):
+                actions.append("pass")
+        if (
+            len(ps.hand) == HAND_SIZE
+            and not ps.tichu_called
+            and not ps.grand_tichu_called
+        ):
+            actions.append("tichu")
+        return actions
+
     def call_tichu(self, player_idx: int):
         """Call ordinary Tichu before this seat plays its first card.
 
@@ -293,16 +372,7 @@ class Tichu:
         if not isinstance(cards, set) or not cards or not cards.issubset(ps.hand):
             raise InvalidPlayError("Play a nonempty set of cards held by this player.")
         previous = self.state.current_combination
-        combo = Combination.from_cards(list(cards))
-        if cards == {PHOENIX}:
-            if previous and (
-                previous.combination_type != CombinationType.SINGLE
-                or previous.value >= DRAGON.value
-            ):
-                raise InvalidPlayError("Phoenix cannot beat this combination.")
-            combo = Combination(
-                CombinationType.SINGLE, previous.value + 0.5 if previous else 1.5
-            )
+        combo = Combination.from_cards(list(cards), previous)
         if (
             combo is None
             or (previous and not combo.can_be_played_on(previous))

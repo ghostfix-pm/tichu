@@ -69,5 +69,19 @@ resolved before further card actions.
 `players.driver.apply_card_decision()`. `players.driver.advance_player()` drives
 one state-specific decision for synchronous clients, asking `get_wish()` and
 `get_dragon_recipient()` only in their respective states. Human exchanges now
-return ordered lists rather than sets. The web backend still has its own
-lifecycle adapter; this engine API is the foundation for migrating that adapter.
+return ordered lists rather than sets. The web backend delegates its gameplay lifecycle to this API.
+
+
+### Legal move queries and Phoenix resolution
+
+`game.legal_plays(player_idx)` returns card sets accepted on the ordinary turn or
+as out-of-turn bombs. `game.available_actions(player_idx)` returns the decisions
+available in the current state. These queries do not mutate the game.
+
+`Combination.from_cards(cards, previous=None)` automatically selects the strongest
+valid interpretation. For `3, 4, 5, 6, Phoenix`, Phoenix represents seven; no
+interpretation argument or selection UI is required. Phoenix singles use the
+previous combination's value plus one half, or 1.5 on an empty table, and cannot
+beat Dragon. `Combination.possible_plays()` shares this classifier with engine
+validation and computer players. Normal hands use cached subset enumeration;
+expanded simulation hands retain the existing structured candidate generator.

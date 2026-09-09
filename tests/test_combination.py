@@ -1527,7 +1527,7 @@ def test_possible_plays(
     expected,
 ):
     possible_plays = Combination.possible_plays(combination, cards)
-    assert len(expected) == len(possible_plays)
+    assert len({frozenset(play) for play in expected}) == len(possible_plays)
     assert all(expected_play in possible_plays for expected_play in expected)
 
 

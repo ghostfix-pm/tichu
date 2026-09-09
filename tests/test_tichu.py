@@ -1420,3 +1420,109 @@ class TestExplicitPlayStates:
         with pytest.raises(InvalidPlayError):
             game.next_turn(0, legacy)
         assert game.state == before
+
+
+class TestEngineMoveQueries:
+    """Keep UI choices, bot candidates and authoritative rules consistent."""
+
+    def test_phoenix_always_uses_strongest_straight(self):
+        """Resolve the ambiguous example as a seven-high straight without a choice prompt."""
+        game = prepared_game()
+        cards = {PHOENIX, *(Card(Color.JADE, rank) for rank in range(3, 7))}
+        game.state.player_states[0].hand = cards | {DRAGON}
+        self_options = game.legal_plays(0)
+        assert cards in self_options
+        game.next_turn(0, cards)
+        assert game.state.current_combination.value == 7
+        assert (
+            game.state.current_combination.combination_type == CombinationType.STRAIGHT
+        )
+        assert game.state.play_state == PlayState.CARD_PLAY
+
+    def test_phoenix_never_uses_its_sentinel_rank_for_straights(self):
+        """An extended straight resolves to its strongest ordinary high card."""
+        cards = [PHOENIX, *(Card(Color.JADE, rank) for rank in range(3, 8))]
+        assert Combination.from_cards(cards).value == 8
+
+    @pytest.mark.parametrize(
+        "cards",
+        [
+            [MAH_JONG, PHOENIX],
+            [DOG, PHOENIX],
+            [DRAGON, PHOENIX],
+            [PHOENIX, Card(Color.JADE, 2), Card(Color.STAR, 2), Card(Color.SWORDS, 2)],
+        ],
+    )
+    def test_phoenix_cannot_substitute_specials_or_form_bombs(self, cards):
+        """Disallow special-card pairs and Phoenix-assisted bombs.
+
+        Parameters:
+            cards: Invalid special-card combination.
+        """
+        assert Combination.from_cards(cards) is None
+
+    def test_phoenix_contextual_single(self):
+        """Use contextual half-ranks and never allow Phoenix above Dragon."""
+        assert Combination.from_cards([PHOENIX]).value == 1.5
+        assert (
+            Combination.from_cards(
+                [PHOENIX], Combination(CombinationType.SINGLE, 9)
+            ).value
+            == 9.5
+        )
+        assert (
+            Combination.from_cards([PHOENIX], Combination(CombinationType.SINGLE, 100))
+            is None
+        )
+
+    def test_longer_straight_bomb_beats_higher_shorter_one(self):
+        """Query engine bomb interruptions using length before high-card rank."""
+        game = prepared_game()
+        cards = {Card(Color.JADE, rank) for rank in range(2, 8)}
+        game.state.player_states[2].hand = cards
+        game.state.current_combination = Combination(
+            CombinationType.STRAIGHT_BOMB, 14, 5
+        )
+        assert cards in game.legal_plays(2)
+        game.next_turn(2, cards)
+
+    def test_actions_follow_pending_decision_ownership(self):
+        """Expose wish decisions only to their owner and forbid all other plays meanwhile."""
+        game = prepared_game()
+        game.state.player_states[0].hand.add(MAH_JONG)
+        assert game.available_actions(0) == ["play"]
+        assert game.available_actions(1) == []
+        game.next_turn(0, {MAH_JONG})
+        assert game.available_actions(0) == ["wish"]
+        for seat in (1, 2, 3):
+            assert game.available_actions(seat) == []
+            assert game.legal_plays(seat) == []
+        game.select_wish(0, None)
+        assert "play" in game.available_actions(1)
+        assert "pass" in game.available_actions(1)
+
+    def test_actions_and_moves_share_wish_enforcement(self):
+        """Never offer passing or a non-wish ordinary play when the wish is playable."""
+        game = prepared_game()
+        wished = Card(Color.JADE, 9)
+        game.state.player_states[0].hand = {wished, Card(Color.STAR, 10)}
+        game.state.current_combination = Combination(CombinationType.SINGLE, 8)
+        game.state.current_wish = 9
+        before = copy.deepcopy(game.state)
+        assert game.legal_plays(0) == [{wished}]
+        assert "pass" not in game.available_actions(0)
+        assert game.state == before
+
+    def test_every_queried_small_hand_play_is_accepted(self):
+        """The same canonical classifier validates each returned card set."""
+        game = prepared_game()
+        game.state.player_states[0].hand = {
+            PHOENIX,
+            *(Card(Color.JADE, rank) for rank in range(3, 9)),
+        }
+        for cards in game.legal_plays(0):
+            candidate = Tichu.from_state(game.state)
+            candidate.next_turn(0, cards)
+            assert candidate.state.current_combination == Combination.from_cards(
+                list(cards)
+            )

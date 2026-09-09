@@ -1,6 +1,6 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from enum import Enum
-from functools import reduce
+from functools import lru_cache
 from itertools import combinations
 from math import floor
 
@@ -69,89 +69,77 @@ class Combination:
         return hash((self.combination_type, self.value, self.length))
 
     @classmethod
-    def from_cards(cls, cards: list[Card]) -> "Combination | None":
-        cards.sort(key=lambda c: c.value)
-        if len(cards) <= TRIPLE_SIZE and all(
-            card.value == cards[0].value or card == PHOENIX for card in cards
-        ):
-            match len(cards):
-                case 1:
-                    return cls(CombinationType.SINGLE, cards[0].value)
-                case 2:
-                    return cls(CombinationType.PAIR, cards[0].value)
-                case 3:
-                    return cls(CombinationType.TRIPLE, cards[0].value)
-        if len(cards) == BOMB_SIZE and all(
-            card.value == cards[0].value for card in cards
-        ):
-            return cls(CombinationType.BOMB, cards[0].value)
-        has_phoenix = PHOENIX in cards
-        card_count = Combination.get_card_count(set(cards))
-        straight_values = sorted(card_count.keys())
-        if (
-            len(cards) >= STAIR_SIZE * 2
-            and len(cards) % 2 == 0
-            and (
-                all(val == STAIR_SIZE for val in card_count.values())
-                or (
-                    len([val for val in card_count.values() if val == STAIR_SIZE])
-                    == len(card_count) - 1
-                    and len(
-                        [val for val in card_count.values() if val == STAIR_SIZE - 1]
-                    )
-                    == 1
-                    and has_phoenix
-                )
-            )
-            and straight_values[-1] - straight_values[0] == len(card_count) - 1
-        ):
-            return cls(CombinationType.STAIR, max(card_count.keys()), len(cards) // 2)
-        if len(straight_values) >= STRAIGHT_MIN_SIZE - 1 and all(
-            val == 1 for val in card_count.values()
-        ):
-            if (
-                straight_values[-1] - straight_values[0] == len(straight_values) - 1
-                and len(straight_values) >= STRAIGHT_MIN_SIZE
-            ):
-                if all(
-                    cards[i].color == cards[i + 1].color for i in range(len(cards) - 1)
+    def from_cards(
+        cls, cards: list[Card], previous: "Combination | None" = None
+    ) -> "Combination | None":
+        """Resolve cards to their strongest valid interpretation without changing their order.
+
+        Parameters:
+            cards: Distinct selected cards.
+            previous: Previous table combination for a Phoenix single's half-step.
+        Returns:
+            Strongest interpretation, or None for invalid cards or an invalid Phoenix response.
+        """
+        if not cards or len(set(cards)) != len(cards):
+            return None
+        if len(cards) == 1:
+            value: float = cards[0].value
+            if cards[0] == PHOENIX:
+                if previous and (
+                    previous.combination_type != CombinationType.SINGLE
+                    or previous.value >= 100
                 ):
-                    return cls(
-                        CombinationType.STRAIGHT_BOMB, cards[-1].value, len(cards)
-                    )
-                return cls(CombinationType.STRAIGHT, cards[-1].value, len(cards))
-            if has_phoenix and (
-                len(straight_values) - 1
-                <= straight_values[-1] - straight_values[0]
-                <= len(straight_values)
+                    return None
+                value = previous.value + 0.5 if previous else 1.5
+            return cls(CombinationType.SINGLE, value)
+        if DOG in cards or DRAGON in cards:
+            return None
+        phoenix = PHOENIX in cards
+        natural = [card.value for card in cards if card != PHOENIX]
+        results = set()
+        for replacement in range(2, 15) if phoenix else [None]:
+            ranks = sorted(natural + ([replacement] if replacement else []))
+            counts = Counter(ranks)
+            distinct = sorted(counts)
+            n = len(ranks)
+            candidate = None
+            if min(ranks) >= 2 and len(counts) == 1 and n in (2, 3, 4):
+                kind = {
+                    2: CombinationType.PAIR,
+                    3: CombinationType.TRIPLE,
+                    4: CombinationType.BOMB,
+                }[n]
+                if n != 4 or not phoenix:
+                    candidate = cls(kind, ranks[0])
+            elif n == 5 and sorted(counts.values()) == [2, 3] and min(ranks) >= 2:
+                candidate = cls(
+                    CombinationType.FULL_HOUSE,
+                    next(rank for rank, count in counts.items() if count == 3),
+                )
+            elif (
+                n >= 4
+                and n % 2 == 0
+                and min(ranks) >= 2
+                and all(count == 2 for count in counts.values())
+                and distinct[-1] - distinct[0] == len(distinct) - 1
             ):
-                return cls(
-                    CombinationType.STRAIGHT,
-                    min(14, cards[0].value + len(cards) - 1),
-                    len(cards),
+                candidate = cls(CombinationType.STAIR, ranks[-1], n // 2)
+            elif n >= 5 and len(counts) == n and ranks[-1] - ranks[0] == n - 1:
+                same_suit = not phoenix and len({card.color for card in cards}) == 1
+                candidate = cls(
+                    CombinationType.STRAIGHT_BOMB
+                    if same_suit
+                    else CombinationType.STRAIGHT,
+                    ranks[-1],
+                    n,
                 )
-        if len(cards) == FULL_HOUSE_LENGTH_1 + FULL_HOUSE_LENGTH_2 and (
-            sorted(card_count.values()) == [2, 3]
-            or (
-                has_phoenix
-                and (
-                    sorted(card_count.values()) == [1, 3]
-                    or sorted(card_count.values()) == [2, 2]
-                )
-            )
-        ):
-            return cls(
-                CombinationType.FULL_HOUSE,
-                next(
-                    (
-                        key
-                        for key, val in card_count.items()
-                        if val == FULL_HOUSE_LENGTH_1
-                    ),
-                    sorted(card_count.keys())[-1],
-                ),
-            )
-        return None
+            if candidate:
+                results.add(candidate)
+        return max(
+            results,
+            key=lambda item: (item.combination_type.value, item.length, item.value),
+            default=None,
+        )
 
     def can_be_played_on(self, other: "Combination") -> bool:
         return (
@@ -174,147 +162,78 @@ class Combination:
     def can_fulfill_wish(
         combination: "Combination | None", wish_value: int, cards: set[Card]
     ) -> bool:
-        card_count = Combination.get_card_count(cards)
-        straight_values = sorted(card_count.keys())
-        wish_card_count = card_count.get(wish_value, 0)
-        has_phoenix = PHOENIX in cards
-        next_combination = None
-        if wish_card_count == 0:
+        """Check whether an otherwise legal play contains the actual wished rank.
+
+        Parameters:
+            combination: Previous table combination.
+            wish_value: Outstanding ordinary rank.
+            cards: Available hand.
+        Returns:
+            Whether the player can fulfill the wish with a legal play.
+        """
+        if not any(card.value == wish_value for card in cards):
             return False
-        if combination is None:
-            return True
-
-        length = (
-            combination.length
-            if combination.combination_type == CombinationType.STRAIGHT_BOMB
-            else 5
+        return any(
+            any(card.value == wish_value for card in play)
+            for play in Combination.possible_plays(combination, cards)
         )
-        for i in range(length - 1, -1, -1):
-            window_start = max(0, wish_value - (length - 1) + i)
-            window_end = min(wish_value + i, 14)
-            window = [
-                val for val in straight_values if window_start <= val <= window_end
-            ]
-            if len(window) == length:
-                possible_cards = [
-                    card for card in cards if window_start <= card.value <= window_end
-                ]
-                card_buckets: dict[int, set[Color]] = defaultdict(set)
-                for card in possible_cards:
-                    card_buckets[card.value].add(card.color)
-                colors = reduce(
-                    lambda x, y: x.intersection(y),
-                    list(card_buckets.values()),
-                    set(Color),
-                )
-                if len(colors) > 0:
-                    next_combination = Combination(
-                        CombinationType.STRAIGHT_BOMB,
-                        window_end,
-                        length,
-                    )
 
-        if next_combination is None and wish_card_count == BOMB_SIZE:
-            next_combination = Combination(CombinationType.BOMB, wish_value)
-        if next_combination is None and wish_value > combination.value:
-            match combination.combination_type:
-                case CombinationType.SINGLE:
-                    next_combination = Combination(CombinationType.SINGLE, wish_value)
-                case CombinationType.PAIR:
-                    if wish_card_count >= PAIR_SIZE or (
-                        wish_card_count == PAIR_SIZE - 1 and has_phoenix
-                    ):
-                        next_combination = Combination(CombinationType.PAIR, wish_value)
-                case CombinationType.TRIPLE:
-                    if wish_card_count >= TRIPLE_SIZE or (
-                        wish_card_count == TRIPLE_SIZE - 1 and has_phoenix
-                    ):
-                        next_combination = Combination(
-                            CombinationType.TRIPLE, wish_value
-                        )
-        if next_combination is None:
-            match combination.combination_type:
-                case CombinationType.FULL_HOUSE:
-                    if (
-                        FULL_HOUSE_LENGTH_2 - int(has_phoenix)
-                    ) <= wish_card_count <= FULL_HOUSE_LENGTH_1 and (
-                        min(
-                            FULL_HOUSE_LENGTH_1,
-                            (FULL_HOUSE_LENGTH_1 + FULL_HOUSE_LENGTH_2)
-                            - int(has_phoenix)
-                            - wish_card_count,
-                        )
-                    ) in card_count.values():
-                        next_value = next(
-                            (
-                                key
-                                for key, val in card_count.items()
-                                if val == FULL_HOUSE_LENGTH_KEY
-                            ),
-                            sorted(card_count.keys())[-1],
-                        )
-                        if next_value > combination.value:
-                            next_combination = Combination(
-                                CombinationType.FULL_HOUSE,
-                                next_value,
-                            )
-                case CombinationType.STRAIGHT:
-                    length = combination.length
-                    for i in range(length - 1, -1, -1):
-                        window_start = min(
-                            max(0, wish_value - (length - 1) + i), 14 - (length - 1)
-                        )
-                        window_end = window_start + length - 1
-                        window = [
-                            val
-                            for val in straight_values
-                            if window_start <= val <= window_end
-                        ]
-                        if len(window) == length or (
-                            len(window) == length - 1 and has_phoenix
-                        ):
-                            next_combination = Combination(
-                                CombinationType.STRAIGHT,
-                                window_end,
-                                length,
-                            )
-                            break
-                case CombinationType.STAIR:
-                    straight_items = sorted(card_count.items(), key=lambda i: i[0])
-                    for i in range(combination.length, 0, -1):
-                        window_start = max(0, wish_value - (combination.length - 1) + i)
-                        window_end = min(wish_value + i, 14)
-                        straight_counts = [
-                            item[1]
-                            for item in straight_items
-                            if window_start <= item[0] <= window_end
-                        ]
+    @staticmethod
+    @lru_cache(maxsize=256)
+    def _hand_plays(hand: tuple[Card, ...]) -> tuple[frozenset[Card], ...]:
+        """Cache valid subsets of an ordinary hand or candidates for a simulated expanded hand.
 
-                        if len(
-                            [count for count in straight_counts if count == STAIR_SIZE]
-                        ) == combination.length - 1 or (
-                            len(
-                                [
-                                    count
-                                    for count in straight_counts
-                                    if count == STAIR_SIZE
-                                ]
-                            )
-                            == combination.length - 2
-                            and has_phoenix
-                        ):
-                            next_combination = Combination(
-                                CombinationType.STAIR,
-                                window_end,
-                                combination.length,
-                            )
-                            break
-        return next_combination is not None and next_combination.can_be_played_on(
-            combination
+        Parameters:
+            hand: Canonically sorted card identities.
+        Returns:
+            Immutable candidate card sets.
+        """
+        if len(hand) > 14:
+            return tuple(
+                frozenset(play)
+                for play in Combination._candidate_plays(None, set(hand))
+            )
+        return tuple(
+            frozenset(selected)
+            for size in range(1, len(hand) + 1)
+            for selected in combinations(hand, size)
+            if Combination.from_cards(list(selected)) is not None
         )
 
     @staticmethod
     def possible_plays(
+        combination: "Combination | None",
+        cards: set[Card],
+        wish_value: int | None = None,
+    ) -> list[set[Card]]:
+        """Enumerate strongest legal interpretations and enforce a compulsory wish when possible.
+
+        Parameters:
+            combination: Previous table combination.
+            cards: Available hand.
+            wish_value: Optional compulsory rank for an ordinary turn.
+        Returns:
+            Card sets that can legally beat the table or lead it.
+        """
+        hand = tuple(sorted(cards, key=lambda card: (card.value, card.color.value)))
+        result = []
+        for selected in Combination._hand_plays(hand):
+            resolved = Combination.from_cards(list(selected), combination)
+            if (
+                resolved is not None
+                and not (DOG in selected and combination is not None)
+                and (combination is None or resolved.can_be_played_on(combination))
+            ):
+                result.append(set(selected))
+        matching = (
+            [play for play in result if any(card.value == wish_value for card in play)]
+            if wish_value is not None
+            else []
+        )
+        return matching or result
+
+    @staticmethod
+    def _candidate_plays(
         combination: "Combination | None",
         cards: set[Card],
         wish_value: int | None = None,
@@ -463,8 +382,12 @@ class Combination:
             suited_cards = {card.value: card for card in cards if card.color == color}
             for length in range(STRAIGHT_MIN_SIZE, len(suited_cards) + 1):
                 for high_value in range(length + 1, 15):
-                    bomb = Combination(CombinationType.STRAIGHT_BOMB, high_value, length)
-                    if combination is not None and not bomb.can_be_played_on(combination):
+                    bomb = Combination(
+                        CombinationType.STRAIGHT_BOMB, high_value, length
+                    )
+                    if combination is not None and not bomb.can_be_played_on(
+                        combination
+                    ):
                         continue
                     ranks = range(high_value - length + 1, high_value + 1)
                     if all(rank in suited_cards for rank in ranks):
