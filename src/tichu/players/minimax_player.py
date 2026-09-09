@@ -8,6 +8,8 @@ from tichu.combination import Combination
 from tichu.players.player import Player
 from tichu.probabilities import get_probability_for_combination
 from tichu.tichu import Tichu
+from tichu.players.driver import apply_card_decision
+from tichu.states.tichu_state import PlayState
 from tichu.states.tichu_state import CardPlay, TichuState
 
 
@@ -83,7 +85,15 @@ class MiniMaxPlayer(Player):
         returned_values: list[tuple[float, CardPlay]] = []
         for play in possible_card_plays:
             game.state = copy.deepcopy(game_state)
-            game.next_turn(game_state.current_player_idx, play)
+            apply_card_decision(game, game_state.current_player_idx, play)
+            if game.state.play_state == PlayState.WISH:
+                game.select_wish(
+                    game.state.decision_player_idx,
+                    play[1] if not isinstance(play, str) else None,
+                )
+            if game.state.play_state == PlayState.DRAGON:
+                winner = game.state.decision_player_idx
+                game.select_dragon_recipient(winner, (winner + 1) % NUM_PLAYERS)
             if depth == 1 or game.end_of_round:
                 if self.player_idx is None:
                     raise ValueError("Player index not set for MiniMaxPlayer.")
@@ -145,5 +155,5 @@ class MiniMaxPlayer(Player):
     def get_grand_tichu_play(self, game_state: TichuState):
         return random.choice(["pass", "grand_tichu"])
 
-    def get_push_play(self, game_state: TichuState) -> set[int]:
-        return set(random.sample(range(HAND_SIZE), NUM_PLAYERS - 1))
+    def get_push_play(self, game_state: TichuState) -> list[int]:
+        return random.sample(range(HAND_SIZE), NUM_PLAYERS - 1)

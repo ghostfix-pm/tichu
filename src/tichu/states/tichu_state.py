@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 from typing import Literal
+from enum import StrEnum
 
 from tichu.card import Card
 from tichu.combination import Combination
@@ -8,8 +9,29 @@ from tichu.states.player_state import PlayerState
 type CardPlay = tuple[set[Card], int | None] | Literal["pass", "tichu"]
 
 
+class PlayState(StrEnum):
+    """Identify the decision the engine currently accepts."""
+
+    READY = "ready"
+    GRAND_TICHU = "grand_tichu"
+    PUSH = "push"
+    CARD_PLAY = "card_play"
+    WISH = "wish"
+    DRAGON = "dragon"
+    ROUND_END = "round_end"
+    ENDED = "ended"
+
+
 @dataclass
 class TichuState:
+    """Store cards, scores and pending decisions independently of any user interface."""
+
+    play_state: PlayState = PlayState.READY
+    decision_player_idx: int | None = None
+    grand_decisions: set[int] = field(default_factory=set)
+    exchanges: dict[int, list[Card]] = field(default_factory=dict)
+    undealt_cards: list[Card] = field(default_factory=list)
+    round_scored: bool = False
     scores: list[int] = field(default_factory=lambda: [0, 0])
     current_round: int = 0
     current_player_idx: int = 0

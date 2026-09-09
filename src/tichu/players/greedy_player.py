@@ -58,7 +58,9 @@ class GreedyPlayer(RandomPlayer):
         )
         if not possible_plays:
             return "pass"
-        chosen = min(possible_plays, key=lambda cards: self._play_priority(cards, game_state))
+        chosen = min(
+            possible_plays, key=lambda cards: self._play_priority(cards, game_state)
+        )
         argument = None
         if DRAGON in chosen:
             argument = (self.player_idx + 1) % NUM_PLAYERS
@@ -68,3 +70,31 @@ class GreedyPlayer(RandomPlayer):
                 key=lambda rank: sum(card.value == rank for card in player_state.hand),
             )
         return chosen, argument
+
+    def get_wish(self, game_state: TichuState) -> int:
+        """Wish for the most frequent remaining rank when Mah Jong requests a decision.
+
+        Parameters:
+            game_state: State waiting for this player's wish.
+        Returns:
+            Preferred ordinary card rank.
+        """
+        hand = game_state.get_player_state(self.player_idx).hand
+        return max(
+            NORMAL_CARD_VALUES,
+            key=lambda rank: sum(card.value == rank for card in hand),
+        )
+
+    def get_dragon_recipient(self, game_state: TichuState) -> int:
+        """Give the won Dragon trick to the next opposing seat.
+
+        Parameters:
+            game_state: State waiting for this player's recipient selection.
+        Returns:
+            Opponent seat index.
+        Raises:
+            ValueError: The strategy has not been assigned a seat.
+        """
+        if self.player_idx is None:
+            raise ValueError("Player index not set.")
+        return (self.player_idx + 1) % NUM_PLAYERS

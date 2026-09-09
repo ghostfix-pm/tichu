@@ -28,5 +28,5 @@ class RandomPlayer(Player):
     def get_grand_tichu_play(self, game_state: TichuState):
         return random.choice(["pass", "grand_tichu"])
 
-    def get_push_play(self, game_state: TichuState) -> set[int]:
-        return set(random.sample(range(HAND_SIZE), NUM_PLAYERS - 1))
+    def get_push_play(self, game_state: TichuState) -> list[int]:
+        return random.sample(range(HAND_SIZE), NUM_PLAYERS - 1)

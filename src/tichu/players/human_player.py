@@ -1,7 +1,7 @@
 import logging
 
 from tichu import HAND_SIZE, NUM_PLAYERS
-from tichu.card import DRAGON, MAH_JONG, NORMAL_CARD_VALUES
+from tichu.card import NORMAL_CARD_VALUES
 from tichu.players.player import Player
 from tichu.states.tichu_state import TichuState
 
@@ -19,8 +19,10 @@ class HumanPlayer(Player):
             )
             return self.get_dragon_stack_recipient()
 
-    def get_mahjong_wish(self) -> int:
-        wish = self._get_input("Enter the value of the card you wish for (2-14): ")
+    def get_mahjong_wish(self) -> int | None:
+        wish = self._get_input("Enter a wish (2-14), or press Enter for no wish: ")
+        if not wish.strip():
+            return None
         try:
             value = int(wish)
             if value in NORMAL_CARD_VALUES:
@@ -48,12 +50,7 @@ class HumanPlayer(Player):
             sorted_hand = player_state.get_sorted_hand()
             card_indices = [int(idx.strip()) for idx in play.split(",")]
             cards = set(sorted_hand[i] for i in card_indices)
-            argument = None
-            if DRAGON in cards:
-                argument = self.get_dragon_stack_recipient()
-            elif MAH_JONG in cards:
-                argument = self.get_mahjong_wish()
-            return (cards, argument)
+            return (cards, None)
         except ValueError:
             logging.exception(
                 "Invalid input. Please enter valid card indices separated by commas. Try again."
@@ -69,7 +66,7 @@ class HumanPlayer(Player):
         logging.error("Invalid input. Please enter 'pass' or 'grand_tichu'. Try again.")
         return self.get_grand_tichu_play(game_state)
 
-    def get_push_play(self, game_state: TichuState) -> set[int]:
+    def get_push_play(self, game_state: TichuState) -> list[int]:
         push = self._get_input(
             "Enter cards to push, first player to the left, next partner player and last player to the right, separated by commas: "
         )
@@ -81,9 +78,29 @@ class HumanPlayer(Player):
             if not all(0 <= idx < HAND_SIZE for idx in card_indices):
                 logging.error("One or more card indices are out of range. Try again.")
                 return self.get_push_play(game_state)
-            return set(card_indices)
+            return card_indices
         except ValueError:
             logging.exception(
                 "Invalid input. Please enter valid card indices separated by commas. Try again."
             )
             return self.get_push_play(game_state)
+
+    def get_wish(self, game_state: TichuState) -> int | None:
+        """Prompt for the pending wish.
+
+        Parameters:
+            game_state: State waiting for a wish.
+        Returns:
+            Selected rank or None.
+        """
+        return self.get_mahjong_wish()
+
+    def get_dragon_recipient(self, game_state: TichuState) -> int:
+        """Prompt after the Dragon wins a trick.
+
+        Parameters:
+            game_state: State waiting for a recipient.
+        Returns:
+            Selected opponent index.
+        """
+        return self.get_dragon_stack_recipient()

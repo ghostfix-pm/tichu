@@ -76,6 +76,6 @@ Ensure the play is valid according to the rules.
         # TODO: Implement LLM grand tichu play
         return "pass"
 
-    def get_push_play(self, game_state: TichuState) -> set[int]:
+    def get_push_play(self, game_state: TichuState) -> list[int]:
         # TODO: Implement LLM push play
-        return set(random.sample(range(HAND_SIZE), NUM_PLAYERS - 1))
+        return random.sample(range(HAND_SIZE), NUM_PLAYERS - 1)

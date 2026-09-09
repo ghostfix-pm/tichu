@@ -1,4 +1,5 @@
 import abc
+import random
 from enum import Enum
 from typing import Literal
 
@@ -36,8 +37,28 @@ class Player(abc.ABC):
         pass
 
     @abc.abstractmethod
-    def get_push_play(self, game_state: TichuState) -> set[int]:
+    def get_push_play(self, game_state: TichuState) -> list[int]:
         pass
+
+    def get_wish(self, game_state: TichuState) -> int | None:
+        """Choose a rank only when the engine requests a Mah Jong decision.
+
+        Parameters:
+            game_state: State waiting for this player's wish.
+        Returns:
+            An ordinary rank, or None to make no wish.
+        """
+        return random.choice(range(2, 15))
+
+    def get_dragon_recipient(self, game_state: TichuState) -> int:
+        """Choose an opponent after winning a Dragon trick.
+
+        Parameters:
+            game_state: State waiting for the Dragon winner's decision.
+        Returns:
+            Opposing seat index.
+        """
+        return random.choice(self.get_opponents())
 
     def reset_for_new_round(self, game_state: TichuState):
         """Reset the player's state for a new round."""

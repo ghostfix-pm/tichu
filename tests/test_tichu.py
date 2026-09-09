@@ -17,6 +17,36 @@ from tichu.tichu import (
     Tichu,
 )
 from tichu.states.player_state import Hand
+from tichu.states.tichu_state import PlayState
+
+
+def submit_decision(game, seat, decision):
+    """Apply legacy test strategy proposals through the explicit decision API.
+
+    Parameters:
+        game: Game under test.
+        seat: Acting seat.
+        decision: Strategy proposal used by the existing card-rule cases.
+    """
+    if decision == "pass":
+        game.pass_turn(seat)
+    elif decision == "tichu":
+        game.call_tichu(seat)
+    else:
+        cards, argument = decision
+        game.next_turn(seat, cards)
+        if game.state.play_state == PlayState.WISH:
+            game.select_wish(seat, argument)
+
+
+def score_completed_round(game):
+    """Place a manually arranged scoring fixture at the round boundary and score it.
+
+    Parameters:
+        game: Game whose final hands and rankings were arranged by a scoring test.
+    """
+    game.state.play_state = PlayState.ROUND_END
+    game.end_round_scoring()
 
 
 @pytest.fixture
@@ -36,6 +66,9 @@ def game() -> Tichu:
         ),
     ):
         game_instance.start_new_round()
+        for seat in range(4):
+            game_instance.select_grand_tichu(seat, False)
+        game_instance.state.play_state = PlayState.CARD_PLAY
     return game_instance
 
 
@@ -47,10 +80,10 @@ def prepared_game():
     """
     game = Tichu()
     game.new_game([RandomPlayer(str(i)) for i in range(4)])
+    game.state.play_state = PlayState.CARD_PLAY
     for i, player in enumerate(game.state.player_states):
         player.hand = {Card(Color.JADE, i + 2)}
     return game
-
 
 
 class TestStartNewRound:
@@ -71,6 +104,10 @@ class TestStartNewRound:
             ),
         ):
             game.start_new_round()
+            for seat, player in enumerate(game.players):
+                game.select_grand_tichu(
+                    seat, player.get_grand_tichu_play(game.state) == "grand_tichu"
+                )
 
         assert game.state.get_player_state(0).grand_tichu_called
         assert not game.state.get_player_state(1).grand_tichu_called
@@ -98,9 +135,7 @@ class TestSimulationState:
         assert len(hand) == 0
         assert extra_card in hand
 
-    def test_from_state_expands_opponent_hands_but_preserves_lengths(
-        self, game: Tichu
-    ):
+    def test_from_state_expands_opponent_hands_but_preserves_lengths(self, game: Tichu):
         """Test that simulation state expands opponent candidates without changing lengths."""
         simulated_player_idx = 0
         original_opponent_lengths = [
@@ -141,7 +176,7 @@ class TestNextTurnPass:
 
         with patch.object(game.current_player, "get_card_play", return_value="pass"):
             play = game.current_player.get_card_play(game.state)
-            game.next_turn(initial_player_id, play)
+            submit_decision(game, initial_player_id, play)
 
         assert game.state.get_player_state(initial_player_id).has_passed is True
         assert game.state.current_player_idx == (initial_player_id + 1) % NUM_PLAYERS
@@ -160,11 +195,11 @@ class TestNextTurnPass:
             return_value="pass",
         ):
             play = game.current_player.get_card_play(game.state)
-            game.next_turn(1, play)
+            submit_decision(game, 1, play)
             play = game.current_player.get_card_play(game.state)
-            game.next_turn(game.state.current_player_idx, play)
+            submit_decision(game, game.state.current_player_idx, play)
             play = game.current_player.get_card_play(game.state)
-            game.next_turn(game.state.current_player_idx, play)
+            submit_decision(game, game.state.current_player_idx, play)
 
         assert game.state.current_combination is None
         assert game.state.current_player_idx == 0
@@ -176,20 +211,18 @@ class TestNextTurnPass:
         """Verify that an empty table must receive a lead."""
         game = prepared_game()
         with pytest.raises(InvalidPlayError):
-            game.next_turn(0, 'pass')
+            submit_decision(game, 0, "pass")
         assert game.state.play_log == []
-
 
     def test_trick_winner_leads_again(self):
         """Verify that trick settlement returns the turn directly to its winner."""
         game = prepared_game()
         game.state.player_states[0].hand.add(Card(Color.SWORDS, 8))
-        game.next_turn(0, ({Card(Color.JADE, 2)}, None))
+        submit_decision(game, 0, ({Card(Color.JADE, 2)}, None))
         for seat in (1, 2, 3):
-            game.next_turn(seat, 'pass')
+            submit_decision(game, seat, "pass")
         assert game.state.current_player_idx == 0
         assert game.state.current_combination is None
-
 
 
 class TestNextTurnTichu:
@@ -205,7 +238,7 @@ class TestNextTurnTichu:
 
         with patch.object(player, "get_card_play", return_value="tichu"):
             play = player.get_card_play(game.state)
-            game.next_turn(game.state.current_player_idx, play)
+            submit_decision(game, game.state.current_player_idx, play)
 
         assert (
             game.state.get_player_state(game.state.current_player_idx).tichu_called
@@ -225,7 +258,7 @@ class TestNextTurnTichu:
         with patch.object(game.current_player, "get_card_play", return_value="tichu"):
             play = game.current_player.get_card_play(game.state)
             with pytest.raises(InvalidPlayError):
-                game.next_turn(player_idx, play)
+                submit_decision(game, player_idx, play)
 
 
 class TestNextTurnPlayCard:
@@ -245,7 +278,7 @@ class TestNextTurnPlayCard:
         ):
             play = player.get_card_play(game.state)
             with pytest.raises(InvalidPlayError):
-                game.next_turn(0, play)
+                submit_decision(game, 0, play)
 
         assert len(game.state.get_player_state(0).hand) == initial_hand_size
         assert game.state.current_combination is None
@@ -263,7 +296,7 @@ class TestNextTurnPlayCard:
             return_value=({game.state.get_player_state(0).get_sorted_hand()[0]}, None),
         ):
             play = player.get_card_play(game.state)
-            game.next_turn(0, play)
+            submit_decision(game, 0, play)
 
         assert len(game.state.get_player_state(0).hand) == initial_hand_size - 1
         assert game.state.current_combination is not None
@@ -291,7 +324,7 @@ class TestNextTurnPlayCard:
             game.current_player, "get_card_play", return_value=(play_set, None)
         ):
             play = game.current_player.get_card_play(game.state)
-            game.next_turn(player_idx, play)
+            submit_decision(game, player_idx, play)
 
         assert (
             len(game.state.get_player_state(player_idx).hand) == initial_hand_size - 2
@@ -319,7 +352,7 @@ class TestNextTurnPlayCard:
         initial_hand_size = len(game.state.get_player_state(1).hand)
         with patch.object(player, "get_card_play", return_value=(valid_cards, None)):
             play = player.get_card_play(game.state)
-            game.next_turn(1, play)
+            submit_decision(game, 1, play)
 
         assert len(game.state.get_player_state(1).hand) == initial_hand_size - 1
         assert game.state.winning_player_idx == 1
@@ -343,7 +376,7 @@ class TestNextTurnPlayCard:
         with patch.object(player, "get_card_play", return_value=(valid_card, None)):
             play = player.get_card_play(game.state)
             with pytest.raises(InvalidPlayError):
-                game.next_turn(1, play)
+                submit_decision(game, 1, play)
 
     def test_play_non_matching_combination_type_raises_error(self, game: Tichu):
         """Test that playing non-matching combination type raises error."""
@@ -362,7 +395,7 @@ class TestNextTurnPlayCard:
         ):
             play = game.current_player.get_card_play(game.state)
             with pytest.raises(InvalidPlayError):
-                game.next_turn(1, play)
+                submit_decision(game, 1, play)
 
     def test_bomb_can_always_be_played_over_non_bombs(self, game: Tichu):
         """Test that a bomb can be played over any non-bomb combination."""
@@ -386,7 +419,7 @@ class TestNextTurnPlayCard:
             return_value=(set(game.state.get_player_state(1).hand), None),
         ):
             play = game.current_player.get_card_play(game.state)
-            game.next_turn(1, play)
+            submit_decision(game, 1, play)
             game.state.winning_player_idx = 1
             game.state.current_combination.type = CombinationType.BOMB
 
@@ -412,7 +445,7 @@ class TestNextTurnPlayCard:
             game.players[1], "get_card_play", return_value=(set(bomb_cards), None)
         ):
             play = game.players[1].get_card_play(game.state)
-            game.next_turn(1, play)
+            submit_decision(game, 1, play)
 
         assert game.state.current_player_idx == 2
         assert game.state.winning_player_idx == 1
@@ -436,7 +469,7 @@ class TestNextTurnPlayCard:
         ):
             play = game.players[1].get_card_play(game.state)
             with pytest.raises(InvalidPlayError):
-                game.next_turn(1, play)
+                submit_decision(game, 1, play)
 
         assert game.state.current_player_idx == 0
 
@@ -455,7 +488,7 @@ class TestNextTurnSpecialCards:
             return_value=(set(game.state.get_player_state(0).hand), None),
         ):
             play = game.current_player.get_card_play(game.state)
-            game.next_turn(0, play)
+            submit_decision(game, 0, play)
 
         assert game.state.current_player_idx == 2
 
@@ -474,7 +507,7 @@ class TestNextTurnSpecialCards:
             return_value=(set(game.state.get_player_state(0).hand), None),
         ):
             play = game.current_player.get_card_play(game.state)
-            game.next_turn(0, play)
+            submit_decision(game, 0, play)
 
         assert game.state.current_combination is not None
         assert game.state.current_combination.combination_type == CombinationType.SINGLE
@@ -494,7 +527,7 @@ class TestNextTurnSpecialCards:
             ),
         ):
             play = game.current_player.get_card_play(game.state)
-            game.next_turn(0, play)
+            submit_decision(game, 0, play)
 
         assert game.state.current_wish == 7
 
@@ -511,22 +544,17 @@ class TestNextTurnSpecialCards:
         ):
             play = game.current_player.get_card_play(game.state)
             with pytest.raises(InvalidPlayError):
-                game.next_turn(0, play)
+                submit_decision(game, 0, play)
 
-    def test_play_mahjong_wish_invalid(self, game: Tichu):
-        """Test that playing Mah Jong without wish raises error."""
-
+    def test_play_mahjong_without_wish(self, game: Tichu):
+        """Mah Jong pauses for a wish and accepts an explicit no-wish decision."""
         game.state.current_player_idx = 0
-        game.state.get_player_state(0).hand = {MAH_JONG}
-
-        with patch.object(
-            game.current_player,
-            "get_card_play",
-            return_value=(set(game.state.get_player_state(0).hand), None),
-        ):
-            play = game.current_player.get_card_play(game.state)
-            with pytest.raises(InvalidPlayError):
-                game.next_turn(0, play)
+        game.state.player_states[0].hand = {MAH_JONG}
+        game.next_turn(0, {MAH_JONG})
+        assert game.state.play_state == PlayState.WISH
+        game.select_wish(0, None)
+        assert game.state.current_wish is None
+        assert game.state.play_state == PlayState.CARD_PLAY
 
     def test_play_dragon_triggers_stack_selection(self, game: Tichu):
         """Test that playing dragon and winning triggers stack recipient selection."""
@@ -545,51 +573,36 @@ class TestNextTurnSpecialCards:
         ):
             for _ in range(4):
                 play = game.current_player.get_card_play(game.state)
-                game.next_turn(game.state.current_player_idx, play)
+                submit_decision(game, game.state.current_player_idx, play)
 
+        assert game.state.play_state == PlayState.DRAGON
+        assert game.state.decision_player_idx == 0
+        game.select_dragon_recipient(0, 1)
         assert game.state.winning_player_idx == 0
         assert game.state.current_player_idx == 0
         assert game.state.get_player_state(1).card_stack == {DRAGON}
 
     def test_play_dragon_stack_selection_invalid_player(self, game: Tichu):
-        """Test that playing dragon with invalid recipient raises error."""
-
+        """The Dragon recipient is validated when its completed trick is awarded."""
         game.state.current_player_idx = 0
-        game.state.get_player_state(0).hand = {DRAGON}
+        game.state.player_states[0].hand = {DRAGON, Card(Color.JADE, 2)}
+        game.next_turn(0, {DRAGON})
+        for seat in (1, 2, 3):
+            game.pass_turn(seat)
+        before = copy.deepcopy(game.state)
+        with pytest.raises(InvalidPlayError):
+            game.select_dragon_recipient(0, 2)
+        assert game.state == before
 
-        with patch(
-            "tichu.players.random_player.RandomPlayer.get_card_play",
-            side_effect=[
-                ({game.state.get_player_state(0).get_sorted_hand()[0]}, 2),
-                "pass",
-                "pass",
-                "pass",
-            ],
-        ):
-            play = game.current_player.get_card_play(game.state)
-            with pytest.raises(InvalidPlayError):
-                game.next_turn(0, play)
-
-    def test_play_dragon_stack_selection_invalid(self, game: Tichu):
-        """Test that playing dragon without recipient raises error."""
-
+    def test_play_dragon_without_early_recipient(self, game: Tichu):
+        """Playing Dragon does not require choosing the trick recipient yet."""
         game.state.current_player_idx = 0
-        game.state.get_player_state(0).hand = {DRAGON}
+        game.state.player_states[0].hand = {DRAGON}
+        game.next_turn(0, {DRAGON})
+        assert game.state.play_state == PlayState.CARD_PLAY
+        assert game.state.decision_player_idx is None
 
-        with patch(
-            "tichu.players.random_player.RandomPlayer.get_card_play",
-            side_effect=[
-                ({game.state.get_player_state(0).get_sorted_hand()[0]}, None),
-                "pass",
-                "pass",
-                "pass",
-            ],
-        ):
-            play = game.current_player.get_card_play(game.state)
-            with pytest.raises(InvalidPlayError):
-                game.next_turn(0, play)
-
-    @pytest.mark.parametrize('partner_finished', [False, True])
+    @pytest.mark.parametrize("partner_finished", [False, True])
     def test_dog_gives_fresh_lead(self, partner_finished):
         """Verify Dog clears the table and skips an already finished partner.
 
@@ -601,27 +614,34 @@ class TestNextTurnSpecialCards:
         if partner_finished:
             game.state.player_rankings = [2]
             game.state.player_states[2].hand.clear()
-        game.next_turn(0, ({DOG}, None))
+        submit_decision(game, 0, ({DOG}, None))
         assert game.state.current_combination is None
         assert game.state.card_stack == []
         assert game.state.current_player_idx == (3 if partner_finished else 2)
 
-
-    @pytest.mark.parametrize('card,argument', [(DRAGON, None), (DRAGON, 0), (DRAGON, 7), (MAH_JONG, None), (MAH_JONG, 20)])
+    @pytest.mark.parametrize(
+        "card,argument", [(DRAGON, None), (DRAGON, 0), (DRAGON, 7), (MAH_JONG, 20)]
+    )
     def test_special_argument_rejection_is_atomic(self, card, argument):
-        """Verify invalid special decisions do not consume cards or change turn state.
+        """Reject an invalid pending selection without changing cards or decision state.
 
         Parameters:
-            card: Special card attempted.
-            argument: Invalid decision argument.
+            card: Special card establishing the pending decision.
+            argument: Invalid choice for that decision.
         """
         game = prepared_game()
         game.state.player_states[0].hand.add(card)
+        game.next_turn(0, {card})
+        if card == DRAGON:
+            for seat in (1, 2, 3):
+                game.pass_turn(seat)
         before = copy.deepcopy(game.state)
         with pytest.raises(InvalidPlayError):
-            game.next_turn(0, ({card}, argument))
+            if card == DRAGON:
+                game.select_dragon_recipient(0, argument)
+            else:
+                game.select_wish(0, argument)
         assert game.state == before
-
 
 
 class TestNextTurnWish:
@@ -643,7 +663,7 @@ class TestNextTurnWish:
             ),
         ):
             play = game.current_player.get_card_play(game.state)
-            game.next_turn(1, play)
+            submit_decision(game, 1, play)
 
     def test_player_can_not_play_card_if_wish_is_possible(self, game: Tichu):
         game.state.current_wish = 2
@@ -668,16 +688,15 @@ class TestNextTurnWish:
         ):
             play = game.current_player.get_card_play(game.state)
             with pytest.raises(InvalidPlayError):
-                game.next_turn(1, play)
+                submit_decision(game, 1, play)
 
     def test_mah_jong_straight_sets_wish(self):
         """Verify Mah Jong also creates its wish when included in a straight."""
         game = prepared_game()
         cards = {MAH_JONG, *(Card(Color.JADE, i) for i in range(2, 6))}
         game.state.player_states[0].hand = cards | {DRAGON}
-        game.next_turn(0, (cards, 9))
+        submit_decision(game, 0, (cards, 9))
         assert game.state.current_wish == 9
-
 
 
 class TestNextTurnEdgeCases:
@@ -692,7 +711,7 @@ class TestNextTurnEdgeCases:
         game.state.player_rankings = [1]
         initial_player_id = game.state.current_player_idx
 
-        game.next_turn(initial_player_id, "pass")
+        submit_decision(game, initial_player_id, "pass")
 
         assert game.state.current_player_idx == initial_player_id + 2
 
@@ -707,7 +726,7 @@ class TestNextTurnEdgeCases:
         ):
             play = game.current_player.get_card_play(game.state)
             with pytest.raises(InvalidPlayError):
-                game.next_turn(0, play)
+                submit_decision(game, 0, play)
 
     def test_turn_advances_to_next_player(self, game: Tichu):
         """Test that turn advances to next player after valid play."""
@@ -723,7 +742,7 @@ class TestNextTurnEdgeCases:
             ),
         ):
             play = game.current_player.get_card_play(game.state)
-            game.next_turn(initial_player_id, play)
+            submit_decision(game, initial_player_id, play)
 
         assert game.state.current_player_idx == (initial_player_id + 1) % NUM_PLAYERS
 
@@ -793,7 +812,7 @@ class TestNextTurnGameFlow:
             return_value=({game.state.get_player_state(0).get_sorted_hand()[1]}, None),
         ):
             play = game.current_player.get_card_play(game.state)
-            game.next_turn(0, play)
+            submit_decision(game, 0, play)
 
         assert len(game.state.card_stack) > initial_stack_size
 
@@ -809,7 +828,7 @@ class TestNextTurnGameFlow:
             return_value=({game.state.get_player_state(1).get_sorted_hand()[1]}, None),
         ):
             play = game.current_player.get_card_play(game.state)
-            game.next_turn(1, play)
+            submit_decision(game, 1, play)
 
         assert game.state.winning_player_idx == 1
 
@@ -831,16 +850,21 @@ class TestNextTurnGameFlow:
             ),
         ):
             play = game.current_player.get_card_play(game.state)
-            game.next_turn(game.state.current_player_idx, play)
+            submit_decision(game, game.state.current_player_idx, play)
 
         assert game.state.current_combination is not None
         assert game.state.current_combination.combination_type == CombinationType.SINGLE
 
-    @pytest.mark.parametrize('table_value,wish,cards', [
-        (14, 2, {Card(color, 2) for color in Color if color != Color.SPECIAL}),
-        (2.5, 3, {Card(Color.JADE, 3)}),
-    ])
-    def test_random_player_fulfills_wish_with_legal_move(self, table_value, wish, cards):
+    @pytest.mark.parametrize(
+        "table_value,wish,cards",
+        [
+            (14, 2, {Card(color, 2) for color in Color if color != Color.SPECIAL}),
+            (2.5, 3, {Card(Color.JADE, 3)}),
+        ],
+    )
+    def test_random_player_fulfills_wish_with_legal_move(
+        self, table_value, wish, cards
+    ):
         """Verify actual RandomPlayer proposals are accepted for both threshold regressions.
 
         Parameters:
@@ -850,24 +874,26 @@ class TestNextTurnGameFlow:
         """
         game = prepared_game()
         game.state.player_states[0].hand = cards
-        game.state.current_combination = Combination(CombinationType.SINGLE, table_value)
+        game.state.current_combination = Combination(
+            CombinationType.SINGLE, table_value
+        )
         game.state.current_wish = wish
         move = game.players[0].get_card_play(game.state)
-        assert move != 'pass'
+        assert move != "pass"
         assert move[0] == cards
-        game.next_turn(0, move)
+        submit_decision(game, 0, move)
         assert not game.state.player_states[0].hand
         assert game.state.current_wish is None
 
     def test_minimax_does_not_pass_on_empty_table(self):
         """Verify experimental MiniMax can search a lead without an illegal pass."""
         from tichu.players.minimax_player import MiniMax, MiniMaxPlayer
+
         game = prepared_game()
-        player = MiniMaxPlayer('Test')
+        player = MiniMaxPlayer("Test")
         player.set_game(0)
         _, play = player.mini_max(MiniMax.MAX, game, [game.state], depth=1)
-        assert play != 'pass'
-
+        assert play != "pass"
 
 
 class TestEndRoundScoring:
@@ -879,7 +905,7 @@ class TestEndRoundScoring:
         game.state.player_rankings = [0, 2]
         initial_team_score = game.state.scores[0]
 
-        game.end_round_scoring()
+        score_completed_round(game)
 
         assert game.state.scores[0] == initial_team_score + 200
         assert game.state.scores[1] == 0
@@ -895,7 +921,7 @@ class TestEndRoundScoring:
         }
         initial_team_score = game.state.scores[0]
 
-        game.end_round_scoring()
+        score_completed_round(game)
 
         assert game.state.scores[0] == initial_team_score + TICHU_SCORE
 
@@ -910,7 +936,7 @@ class TestEndRoundScoring:
         }
         initial_team_score = game.state.scores[0]
 
-        game.end_round_scoring()
+        score_completed_round(game)
 
         assert game.state.scores[0] == initial_team_score + GRAND_TICHU_SCORE
 
@@ -921,7 +947,7 @@ class TestEndRoundScoring:
         game.state.player_rankings = [0, 1, 2]
         initial_team_score = game.state.scores[1]
 
-        game.end_round_scoring()
+        score_completed_round(game)
 
         assert game.state.scores[1] <= initial_team_score - TICHU_SCORE
 
@@ -932,7 +958,7 @@ class TestEndRoundScoring:
         hand_score = Card.count_card_scores(game.state.get_player_state(3).hand)
         initial_team_score = game.state.scores[0]
 
-        game.end_round_scoring()
+        score_completed_round(game)
 
         assert game.state.scores[0] == initial_team_score + hand_score
 
@@ -952,7 +978,7 @@ class TestEndRoundScoring:
         stack_score = Card.count_card_scores(game.state.get_player_state(3).card_stack)
         initial_team_score = game.state.scores[0]
 
-        game.end_round_scoring()
+        score_completed_round(game)
 
         assert game.state.scores[0] == initial_team_score + stack_score
 
@@ -970,7 +996,7 @@ class TestEndRoundScoring:
 
         initial_team_score = game.state.scores[0]
         card_score = Card.count_card_scores(test_cards)
-        game.end_round_scoring()
+        score_completed_round(game)
 
         assert game.state.scores[0] == initial_team_score + card_score
 
@@ -988,7 +1014,7 @@ class TestEndRoundScoring:
         initial_team_0_score = game.state.scores[0]
         initial_team_1_score = game.state.scores[1]
 
-        game.end_round_scoring()
+        score_completed_round(game)
 
         assert game.state.scores[0] == initial_team_0_score + 100
         assert game.state.scores[1] == initial_team_1_score - 100
@@ -996,7 +1022,7 @@ class TestEndRoundScoring:
     def test_score_accumulation_across_rounds(self, game: Tichu):
         """Test that scores accumulate across multiple calls to end_round_scoring."""
         game.state.player_rankings = [0, 2]
-        game.end_round_scoring()
+        score_completed_round(game)
         first_round_team_0_score = game.state.scores[0]
 
         with (
@@ -1011,7 +1037,7 @@ class TestEndRoundScoring:
         ):
             game.start_new_round()
         game.state.player_rankings = [1, 3]
-        game.end_round_scoring()
+        score_completed_round(game)
 
         assert (
             game.state.scores[0] == first_round_team_0_score or game.state.scores[1] > 0
@@ -1022,7 +1048,7 @@ class TestEndRoundScoring:
 
         game.state.player_rankings = [0, 1, 2]
 
-        game.end_round_scoring()
+        score_completed_round(game)
 
         assert len(game.state.scores) == 2
         assert game.state.scores[0] >= 0
@@ -1036,7 +1062,7 @@ class TestEndRoundScoring:
         game.state.get_player_state(0).card_stack.add(DRAGON)
 
         initial_team_score = game.state.scores[0]
-        game.end_round_scoring()
+        score_completed_round(game)
 
         assert game.state.scores[0] > initial_team_score
 
@@ -1047,7 +1073,6 @@ class TestEndRoundScoring:
         game.state.player_states[3].card_stack = {Card(Color.STAR, 10)}
         game.state.player_states[3].hand = {Card(Color.SWORDS, 5)}
         assert game.scoring() == [15, 0]
-
 
 
 class TestPushCards:
@@ -1083,6 +1108,7 @@ class TestPushCards:
     def test_push_rotation_player_0_to_3(self, game: Tichu):
         """Test push from player 0 goes to player 3 (left), player 2 (partner), player 1 (right)."""
 
+        game.state.play_state = PlayState.PUSH
         card_0 = game.state.get_player_state(0).get_sorted_hand()[0]
         card_1 = game.state.get_player_state(0).get_sorted_hand()[1]
         card_2 = game.state.get_player_state(0).get_sorted_hand()[2]
@@ -1095,7 +1121,7 @@ class TestPushCards:
         ):
             for player_idx, player in enumerate(game.players):
                 card_indices = player.get_push_play(game.state)
-                game.push_cards(player_idx, card_indices)
+                game.push_cards(player_idx, list(card_indices))
 
         player_1_received = card_2 in game.state.get_player_state(1).hand
         player_2_received = card_1 in game.state.get_player_state(2).hand
@@ -1107,27 +1133,42 @@ class TestPushCards:
 
     def test_sequential_push_from_all_players(self, game: Tichu):
         """Test that push_cards only executes exchange when all players have selected."""
-        result_1 = game.push_cards(0, {0, 1, 2})
+        game.state.play_state = PlayState.PUSH
+        result_1 = game.push_cards(0, list({0, 1, 2}))
         assert result_1 is False
 
-        result_2 = game.push_cards(1, {0, 1, 2})
+        result_2 = game.push_cards(1, list({0, 1, 2}))
         assert result_2 is False
 
-        result_3 = game.push_cards(2, {0, 1, 2})
+        result_3 = game.push_cards(2, list({0, 1, 2}))
         assert result_3 is False
 
-        result_4 = game.push_cards(3, {0, 1, 2})
+        result_4 = game.push_cards(3, list({0, 1, 2}))
         assert result_4 is True
 
 
 class TestGreedyPlayer:
     """Verify the reusable greedy strategy independently of the web adapter."""
 
-    @pytest.mark.parametrize('cards,expected', [
-        ({Card(Color.JADE, 2), Card(Color.JADE, 9), Card(Color.STAR, 9)}, {Card(Color.JADE, 9), Card(Color.STAR, 9)}),
-        ({Card(Color.JADE, 2), Card(Color.STAR, 2), Card(Color.JADE, 9), Card(Color.STAR, 9)}, {Card(Color.JADE, 2), Card(Color.STAR, 2)}),
-        ({PHOENIX, Card(Color.JADE, 2)}, {PHOENIX, Card(Color.JADE, 2)}),
-    ])
+    @pytest.mark.parametrize(
+        "cards,expected",
+        [
+            (
+                {Card(Color.JADE, 2), Card(Color.JADE, 9), Card(Color.STAR, 9)},
+                {Card(Color.JADE, 9), Card(Color.STAR, 9)},
+            ),
+            (
+                {
+                    Card(Color.JADE, 2),
+                    Card(Color.STAR, 2),
+                    Card(Color.JADE, 9),
+                    Card(Color.STAR, 9),
+                },
+                {Card(Color.JADE, 2), Card(Color.STAR, 2)},
+            ),
+            ({PHOENIX, Card(Color.JADE, 2)}, {PHOENIX, Card(Color.JADE, 2)}),
+        ],
+    )
     def test_prefers_more_cards_then_lower_rank(self, cards, expected):
         """Choose the largest combination and break equal-size ties by rank.
 
@@ -1141,7 +1182,7 @@ class TestGreedyPlayer:
         player.set_game(0)
         move = player.get_card_play(game.state)
         assert move[0] == expected
-        game.next_turn(0, move)
+        submit_decision(game, 0, move)
 
     def test_passes_when_no_move_exists(self):
         """Pass against an unbeatable ordinary single with no bomb available."""
@@ -1149,23 +1190,30 @@ class TestGreedyPlayer:
         game.state.current_combination = Combination(CombinationType.SINGLE, 14)
         player = GreedyPlayer()
         player.set_game(0)
-        assert player.get_card_play(game.state) == 'pass'
+        assert player.get_card_play(game.state) == "pass"
 
     def test_fulfills_a_wish_before_greedy_preference(self):
         """Respect the engine's compulsory wish instead of shedding an unrelated pair."""
         game = prepared_game()
-        game.state.player_states[0].hand = {Card(Color.JADE, 3), Card(Color.JADE, 9), Card(Color.STAR, 9)}
+        game.state.player_states[0].hand = {
+            Card(Color.JADE, 3),
+            Card(Color.JADE, 9),
+            Card(Color.STAR, 9),
+        }
         game.state.current_wish = 3
         player = GreedyPlayer()
         player.set_game(0)
         move = player.get_card_play(game.state)
         assert move[0] == {Card(Color.JADE, 3)}
-        game.next_turn(0, move)
+        submit_decision(game, 0, move)
 
-    @pytest.mark.parametrize('special,table,argument', [
-        (DRAGON, Combination(CombinationType.SINGLE, 14), 1),
-        (MAH_JONG, None, 2),
-    ])
+    @pytest.mark.parametrize(
+        "special,table,argument",
+        [
+            (DRAGON, Combination(CombinationType.SINGLE, 14), 1),
+            (MAH_JONG, None, 2),
+        ],
+    )
     def test_supplies_special_card_arguments(self, special, table, argument):
         """Supply valid decisions for Dragon and Mah Jong plays.
 
@@ -1181,4 +1229,194 @@ class TestGreedyPlayer:
         player.set_game(0)
         move = player.get_card_play(game.state)
         assert move == ({special}, argument)
-        game.next_turn(0, move)
+        submit_decision(game, 0, move)
+
+
+class TestExplicitPlayStates:
+    """Exercise decision ownership, phase boundaries and atomic rejection directly."""
+
+    def test_deal_waits_for_all_four_decisions(self):
+        """Keep eight-card hands until the final Grand Tichu selection arrives."""
+        game = Tichu(seed=123)
+        game.new_game([RandomPlayer(str(i)) for i in range(4)])
+        game.start_new_round()
+        assert game.state.play_state == PlayState.GRAND_TICHU
+        assert [len(ps.hand) for ps in game.state.player_states] == [8] * 4
+        for seat in (2, 0, 3):
+            game.select_grand_tichu(seat, seat == 2)
+        assert [len(ps.hand) for ps in game.state.player_states] == [8] * 4
+        before = copy.deepcopy(game.state)
+        with pytest.raises(InvalidPlayError):
+            game.select_grand_tichu(2, False)
+        assert game.state == before
+        game.select_grand_tichu(1, False)
+        assert game.state.play_state == PlayState.PUSH
+        assert [len(ps.hand) for ps in game.state.player_states] == [14] * 4
+        assert game.state.player_states[2].grand_tichu_called
+
+    def test_ordered_exchange_is_simultaneous(self):
+        """Preserve left/partner/right submission order and keep outgoing hands until all commit."""
+        game = Tichu(seed=91)
+        game.new_game([RandomPlayer(str(i)) for i in range(4)])
+        game.start_new_round()
+        for seat in range(4):
+            game.select_grand_tichu(seat, False)
+        before = [ps.get_sorted_hand() for ps in game.state.player_states]
+        for seat in range(3):
+            assert not game.push_cards(seat, [5, 1, 3])
+        assert [ps.get_sorted_hand() for ps in game.state.player_states] == before
+        with pytest.raises(InvalidPlayError):
+            game.push_cards(0, [0, 1, 2])
+        assert game.push_cards(3, [5, 1, 3])
+        for sender in range(4):
+            for offset, index in zip((-1, 2, 1), (5, 1, 3)):
+                assert (
+                    before[sender][index]
+                    in game.state.player_states[(sender + offset) % 4].hand
+                )
+        assert game.state.play_state == PlayState.CARD_PLAY
+        assert MAH_JONG in game.state.player_states[game.state.current_player_idx].hand
+
+    @pytest.mark.parametrize(
+        "method,args",
+        [
+            ("next_turn", (0, {MAH_JONG})),
+            ("pass_turn", (0,)),
+            ("call_tichu", (0,)),
+            ("select_grand_tichu", (0, False)),
+            ("push_cards", (0, [0, 1, 2])),
+            ("select_wish", (0, None)),
+            ("select_dragon_recipient", (0, 1)),
+            ("end_round_scoring", ()),
+        ],
+    )
+    def test_wrong_phase_is_atomic(self, method, args):
+        """Reject every player decision before a round begins.
+
+        Parameters:
+            method: State-specific method under test.
+            args: Otherwise plausible action arguments.
+        """
+        game = Tichu()
+        game.new_game([RandomPlayer(str(i)) for i in range(4)])
+        before = copy.deepcopy(game.state)
+        with pytest.raises(InvalidPlayError):
+            getattr(game, method)(*args)
+        assert game.state == before
+
+    def test_wish_blocks_card_actions_and_belongs_to_mahjong_player(self):
+        """Do not advance the turn or allow interruptions during a pending wish."""
+        game = prepared_game()
+        game.state.player_states[0].hand.add(MAH_JONG)
+        game.next_turn(0, {MAH_JONG})
+        before = copy.deepcopy(game.state)
+        for method, args in [
+            ("select_wish", (1, 8)),
+            ("next_turn", (1, {Card(Color.JADE, 3)})),
+            ("pass_turn", (0,)),
+            ("start_new_round", ()),
+        ]:
+            with pytest.raises(InvalidPlayError):
+                getattr(game, method)(*args)
+            assert game.state == before
+        game.select_wish(0, None)
+        assert game.state.current_player_idx == 1
+        with pytest.raises(InvalidPlayError):
+            game.select_wish(0, 8)
+
+    def test_out_of_turn_bomb_ignores_unfulfilled_wish(self):
+        """An interrupting bomb is legal despite another playable wished card in the hand."""
+        game = prepared_game()
+        bomb = {Card(color, 4) for color in Color if color != Color.SPECIAL}
+        game.state.current_combination = Combination(CombinationType.SINGLE, 2)
+        game.state.current_wish = 9
+        game.state.current_player_idx = 1
+        game.state.player_states[2].hand = bomb | {Card(Color.JADE, 9)}
+        game.next_turn(2, bomb)
+        assert game.state.current_wish == 9
+        assert game.state.winning_player_idx == 2
+        assert game.state.current_player_idx == 3
+
+    def test_ordinary_turn_bomb_still_obeys_wish(self):
+        """Keep compulsory wish enforcement for the same bomb on an ordinary turn."""
+        game = prepared_game()
+        bomb = {Card(color, 4) for color in Color if color != Color.SPECIAL}
+        game.state.current_combination = Combination(CombinationType.SINGLE, 2)
+        game.state.current_wish = 9
+        game.state.player_states[0].hand = bomb | {Card(Color.JADE, 9)}
+        before = copy.deepcopy(game.state)
+        with pytest.raises(InvalidPlayError):
+            game.next_turn(0, bomb)
+        assert game.state == before
+
+    def test_phoenix_uses_previous_combination_not_card_stack(self):
+        """A stale or differently ordered trick stack cannot change the Phoenix half-step."""
+        game = prepared_game()
+        game.state.player_states[0].hand.add(PHOENIX)
+        game.state.current_combination = Combination(CombinationType.SINGLE, 9)
+        game.state.card_stack = [Card(Color.JADE, 3)]
+        game.next_turn(0, {PHOENIX})
+        assert game.state.current_combination.value == 9.5
+
+    def test_bomb_beating_dragon_does_not_request_recipient(self):
+        """Only a Dragon that wins the trick triggers the recipient state."""
+        game = prepared_game()
+        game.state.player_states[0].hand.add(DRAGON)
+        bomb = {Card(color, 4) for color in Color if color != Color.SPECIAL}
+        game.state.player_states[2].hand = bomb | {Card(Color.JADE, 9)}
+        game.next_turn(0, {DRAGON})
+        game.next_turn(2, bomb)
+        for seat in (3, 0, 1):
+            game.pass_turn(seat)
+        assert game.state.play_state == PlayState.CARD_PLAY
+        assert DRAGON in game.state.player_states[2].card_stack
+
+    def test_last_play_dragon_waits_before_scoring(self):
+        """A third-place Dragon is awarded before the completed round can be scored."""
+        game = prepared_game()
+        game.state.player_rankings = [0, 1]
+        game.state.player_states[0].hand.clear()
+        game.state.player_states[1].hand.clear()
+        game.state.player_states[2].hand = {DRAGON}
+        game.state.current_player_idx = 2
+        game.next_turn(2, {DRAGON})
+        assert game.state.play_state == PlayState.DRAGON
+        with pytest.raises(InvalidPlayError):
+            game.end_round_scoring()
+        with pytest.raises(InvalidPlayError):
+            game.select_dragon_recipient(0, 3)
+        game.select_dragon_recipient(2, 3)
+        assert game.state.play_state == PlayState.ROUND_END
+        assert DRAGON in game.state.player_states[3].card_stack
+        game.end_round_scoring()
+        before = game.state.scores[:]
+        with pytest.raises(InvalidPlayError):
+            game.end_round_scoring()
+        assert game.state.scores == before
+        game.start_new_round()
+        assert game.state.play_state == PlayState.GRAND_TICHU
+        assert game.state.scores == before
+
+    def test_driver_completes_setup_without_blocking(self):
+        """The synchronous strategy driver submits one explicit decision per call."""
+        from tichu.players.driver import advance_player
+
+        game = Tichu(seed=41)
+        game.new_game([RandomPlayer(str(i)) for i in range(4)])
+        game.start_new_round()
+        for _ in range(8):
+            advance_player(game)
+        assert game.state.play_state == PlayState.CARD_PLAY
+
+    @pytest.mark.parametrize("legacy", ["pass", "tichu", ({MAH_JONG}, None), set()])
+    def test_next_turn_accepts_only_nonempty_card_sets(self, legacy):
+        """Reject old overloaded commands at the new card-only entry point.
+
+        Parameters:
+            legacy: Invalid string, tuple or empty play.
+        """
+        game = prepared_game()
+        before = copy.deepcopy(game.state)
+        with pytest.raises(InvalidPlayError):
+            game.next_turn(0, legacy)
+        assert game.state == before

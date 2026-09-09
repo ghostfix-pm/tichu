@@ -2,6 +2,8 @@ from textual.app import App, ComposeResult
 from textual.widgets import Footer, Header, Static
 
 from tichu import NUM_PLAYERS
+from tichu.players.driver import advance_player
+from tichu.states.tichu_state import PlayState
 from tichu.players.minimax_player import MiniMaxPlayer
 from tichu.players.player import Player
 from tichu.players.random_player import RandomPlayer
@@ -42,20 +44,16 @@ class TichuCliApp(App[None]):
         game = Tichu()
         game.new_game(players)
         game.start_new_round()
-        for player_idx, player in enumerate(game.players):
-            card_indices = player.get_push_play(game.state)
-            game.push_cards(player_idx, card_indices)
         output_lines: list[str] = []
-        while not game.end_of_round:
+        while game.state.play_state != PlayState.ROUND_END:
             output_lines.append(f"{game.current_player.name}'s turn:")
             output_lines.append(str(game.state))
             output_lines.append(
                 str(game.state.get_player_state(game.state.current_player_idx))
             )
             output_lines.append("----------------------")
-            play = game.current_player.get_card_play(game.state)
             try:
-                game.next_turn(game.state.current_player_idx, play)
+                advance_player(game)
             except InvalidPlayError as error:
                 output_lines.append(f"Invalid play: {error}")
         return "\n".join(output_lines)

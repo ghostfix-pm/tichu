@@ -33,3 +33,41 @@ player.set_game(0)
 ## License
 
 `tichu` is distributed under the terms of the [MIT](https://spdx.org/licenses/MIT.html) license.
+
+## Explicit play states
+
+The engine never prompts for input. `game.state.play_state` identifies the next
+accepted decision, and `decision_player_idx` identifies the owner of a pending
+wish or Dragon decision. All action methods reject the wrong state before
+changing the game.
+
+| State | Accepted decisions |
+| --- | --- |
+| `READY` | `start_new_round()` |
+| `GRAND_TICHU` | `select_grand_tichu(player_idx, call: bool)` for each seat |
+| `PUSH` | `push_cards(player_idx, [left_index, partner_index, right_index])`; `call_tichu(player_idx)` |
+| `CARD_PLAY` | `next_turn(player_idx, cards: set[Card])`, `pass_turn(player_idx)`, `call_tichu(player_idx)` |
+| `WISH` | `select_wish(player_idx, rank)`; `None` means no wish |
+| `DRAGON` | `select_dragon_recipient(player_idx, opponent_idx)` |
+| `ROUND_END` | `end_round_scoring()` once, then `start_new_round()` |
+| `ENDED` | Start another game with `new_game(players)` |
+
+A new round deals eight cards to each player and waits for all four Grand Tichu
+decisions before dealing the remaining six. Exchanges preserve the submitted
+left/partner/right order and do not change anyone's hand until all four have
+submitted. Indices refer to each player's sorted hand.
+
+Playing Mah Jong, including within a straight, enters `WISH` before the next
+turn. Playing Dragon does not request a recipient immediately: `DRAGON` is
+entered only if that Dragon wins the trick. A bomb that beats it wins normally.
+An out-of-turn bomb is exempt from compulsory wish enforcement; ordinary turns
+still must fulfill a playable wish. Pending wish and Dragon decisions must be
+resolved before further card actions.
+
+`next_turn()` no longer accepts the old `(cards, argument)` tuples or the strings
+`"pass"` and `"tichu"`. Existing strategy proposals are translated by
+`players.driver.apply_card_decision()`. `players.driver.advance_player()` drives
+one state-specific decision for synchronous clients, asking `get_wish()` and
+`get_dragon_recipient()` only in their respective states. Human exchanges now
+return ordered lists rather than sets. The web backend still has its own
+lifecycle adapter; this engine API is the foundation for migrating that adapter.
